@@ -1,33 +1,82 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">UniScribe</string>
-    <string name="app_subtitle">Record a lecture and get a concise summary.</string>
-    <string name="ready">Ready to listen.</string>
-    <string name="start_listening">Start Listening</string>
-    <string name="recording">Recording</string>
-    <string name="recording_elapsed">Recording • %1$s</string>
-    <string name="stop">Stop</string>
-    <string name="processing">Processing</string>
-    <string name="processing_detail">Uploading the recording securely.</string>
-    <string name="summary">Summary</string>
-    <string name="summary_empty">Your summary will appear here.</string>
-    <string name="summary_ready">Summary ready.</string>
-    <string name="copy">Copy</string>
-    <string name="export">Export</string>
-    <string name="export_file_name">lecture_summary.txt</string>
-    <string name="export_mime_type">text/plain</string>
-    <string name="copied">Summary copied.</string>
-    <string name="export_success">Summary exported.</string>
-    <string name="export_error">Could not export the summary.</string>
-    <string name="permission_required">Microphone permission is required to listen.</string>
-    <string name="permission_denied">Microphone permission was denied.</string>
-    <string name="recording_error">Could not start recording. Check microphone access and try again.</string>
-    <string name="processing_error">Could not process the recording. Please try again.</string>
-    <string name="offline_error">You appear to be offline. Check your connection and try again.</string>
-    <string name="configuration_error">The transcription backend is not configured.</string>
-    <string name="empty_response">The backend returned no summary.</string>
-    <string name="recording_disclosure_title">Record lecture audio</string>
-    <string name="recording_disclosure_message">UniScribe records audio only after you tap Continue. The recording is used to create a transcript and summary. Make sure you have permission from everyone in the lecture.</string>
+
+    <!-- Navigation / common -->
+    <string name="nav_record">Record</string>
+    <string name="nav_history">History</string>
+    <string name="back">Back</string>
     <string name="cancel">Cancel</string>
-    <string name="continue_label">Continue</string>
+    <string name="delete">Delete</string>
+    <string name="retry">Try again</string>
+    <string name="ok">OK</string>
+    <string name="about_privacy">Privacy</string>
+    <string name="privacy_policy_link">Open privacy policy</string>
+    <string name="close">Close</string>
+
+    <!-- Disclosure (text fixed by docs/ai-contract.md) -->
+    <string name="disclosure_title">Before you record</string>
+    <string name="disclosure_body">The audio you record is sent to Google Gemini for transcription and summarization. Because UniScribe is free, Google may use this content to improve its products, including through human review. Do not record sensitive information or other people\'s personal data without permission.</string>
+    <string name="disclosure_accept">I understand, continue</string>
+    <string name="disclosure_decline">Not now</string>
+
+    <!-- Record -->
+    <string name="record_title">Record a lecture</string>
+    <string name="record_hint">Tap the button to start. Recording continues with the screen off.</string>
+    <string name="record_start">Start recording</string>
+    <string name="record_stop">Stop and process</string>
+    <string name="record_max_duration">Up to %1$d min per recording</string>
+    <string name="record_limit_reached">Maximum duration reached. Processing your audio.</string>
+    <string name="permission_title">Microphone access needed</string>
+    <string name="permission_body">UniScribe needs the microphone to record your lecture. Audio is only recorded after you tap the record button.</string>
+    <string name="permission_grant">Allow microphone</string>
+    <string name="permission_settings">Open app settings</string>
+    <string name="record_failed">Could not record. Check that no other app is using the microphone and try again.</string>
+
+    <!-- Processing -->
+    <string name="processing_title">Processing</string>
+    <string name="processing_body">Transcribing and summarizing your audio. This can take a minute for long recordings.</string>
+    <string name="processing_cancel">Cancel</string>
+
+    <!-- Errors -->
+    <string name="error_title">Something went wrong</string>
+    <string name="error_no_network">No internet connection. Connect and try again. Your recording is kept until you discard it.</string>
+    <string name="error_timeout">The request took too long. Try again.</string>
+    <string name="error_quota">The service is busy or the free usage limit was reached. Please try again later.</string>
+    <string name="error_app_check">The app could not be verified. Install UniScribe from Google Play and try again.</string>
+    <string name="error_empty">No intelligible speech was found in this recording.</string>
+    <string name="error_too_large">This recording is too large to process. Record a shorter one.</string>
+    <string name="error_invalid">The AI returned an unexpected answer. Try again.</string>
+    <string name="error_unknown">Unexpected error. Try again.</string>
+    <string name="error_discard">Discard recording</string>
+
+    <!-- Result -->
+    <string name="result_title">Result</string>
+    <string name="tab_summary">Summary</string>
+    <string name="tab_key_points">Key points</string>
+    <string name="tab_transcript">Transcript</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_share">Share</string>
+    <string name="action_export">Export .txt</string>
+    <string name="copied">Copied to clipboard</string>
+    <string name="exported">File saved</string>
+    <string name="export_failed">Could not save the file</string>
+    <string name="result_not_found">This item no longer exists.</string>
+    <string name="no_key_points">No key points.</string>
+
+    <!-- History -->
+    <string name="history_title">History</string>
+    <string name="history_empty">No recordings yet. Your results are stored only on this device.</string>
+    <string name="history_delete_all">Delete all</string>
+    <string name="history_delete_item_title">Delete this item?</string>
+    <string name="history_delete_all_title">Delete all history?</string>
+    <string name="history_delete_message">This cannot be undone.</string>
+    <string name="untitled">Untitled</string>
+    <string name="history_item_delete_desc">Delete %1$s</string>
+
+    <!-- Notification -->
+    <string name="notification_channel_name">Recording</string>
+    <string name="notification_title">UniScribe is recording</string>
+    <string name="notification_text">Tap to return to the app.</string>
+    <string name="notification_stop">Stop</string>
 </resources>

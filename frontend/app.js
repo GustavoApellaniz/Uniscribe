@@ -1,978 +1,715 @@
-/**
- * UniScribe — Front-End Application Logic
- * Implements MVP Flow: Gravar -> Transcrever -> Filtrar -> Resumir -> Exibir -> Exportar
- */
+// UniScribe Web — grava/envia áudio, chama o Gemini via Firebase AI Logic e
+// mantém histórico local. Contrato: docs/ai-contract.md. Sem build, ES modules.
+import {
+  firebaseConfig,
+  recaptchaEnterpriseSiteKey,
+  enableAppCheckDebugOnLocalhost,
+  remoteConfigDefaults,
+  isConfigured,
+} from "./firebase-config.js";
+import { t, getLang, setLang, applyStaticTranslations } from "./i18n.js";
+import { saveItem, listItems, deleteItem, clearItems } from "./db.js";
 
-// Application State Machine
-const AppState = {
-  IDLE: 'idle',
-  LISTENING: 'listening',
-  PROCESSING: 'processing',
-  READY: 'ready'
+const FIREBASE_VERSION = "13.4.0";
+const CDN = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}`;
+
+// A requisição inline do Gemini aceita ~20 MB no total; base64 aumenta ~33%.
+const MAX_AUDIO_BYTES = 14 * 1024 * 1024;
+const MAX_AUDIO_MB = 14;
+const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
+
+// Prompt e schema: idênticos a docs/ai-contract.md (Android e Web).
+const PROMPT =
+  "Você é um assistente de estudos. Transcreva fielmente o áudio no idioma " +
+  'falado, removendo apenas vícios de linguagem óbvios ("é...", "tipo", ' +
+  "repetições), sem inventar conteúdo. Divida a transcrição em parágrafos. " +
+  "Depois, escreva um resumo estruturado (tópicos principais, definições, " +
+  "exemplos citados) e liste de 3 a 8 pontos-chave. Gere um título curto. " +
+  "Se o áudio não tiver fala inteligível, retorne transcript vazio e explique " +
+  "isso no summary. Responda somente no JSON do schema.";
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  status: $("status"),
+  errorBox: $("errorBox"),
+  configBox: $("configBox"),
+  recordBtn: $("recordBtn"),
+  stopBtn: $("stopBtn"),
+  fileInput: $("fileInput"),
+  timer: $("recordingTimer"),
+  canvas: $("waveformCanvas"),
+  maxHint: $("maxDurationHint"),
+  fileHint: $("fileHint"),
+  resultTitle: $("resultTitle"),
+  resultMeta: $("resultMeta"),
+  resultSummary: $("resultSummary"),
+  resultKeyPoints: $("resultKeyPoints"),
+  resultTranscript: $("resultTranscript"),
+  historyList: $("historyList"),
+  historyEmpty: $("historyEmpty"),
+  clearHistoryBtn: $("clearHistoryBtn"),
+  toast: $("toast"),
+  disclosure: $("disclosure"),
+};
+const states = ["Idle", "Recording", "Processing", "Result"];
+
+const app = {
+  ready: false, // Firebase inicializado
+  initPromise: null,
+  model: null,
+  modelName: remoteConfigDefaults.gemini_model,
+  maxMinutes: remoteConfigDefaults.max_recording_minutes,
+  recorder: null,
+  stream: null,
+  chunks: [],
+  recordedBytes: 0,
+  startedAt: 0,
+  timerId: null,
+  audioCtx: null,
+  rafId: null,
+  wakeLock: null,
+  current: null, // resultado exibido
 };
 
-// Fixture Data for Offline/Demo/Fallback execution
-const SAMPLES = {
-  redes: {
-    course: 'Redes de Computadores',
-    title: 'Aula de Redes — Protocolos TCP e UDP',
-    duration: '42 min',
-    rawTranscript: `Bom dia pessoal, aham, todo mundo me ouvindo bem? Beleza... É... vamos começar a aula de hoje falando sobre a camada de transporte. Basicamente nós temos dois grandes protocolos: o TCP e o UDP. O TCP, veja bem, Transmission Control Protocol, é um protocolo orientado à conexão. Ele faz o three-way handshake: SYN, SYN-ACK e ACK. Isso é fundamental, pessoal, vai cair na prova com certeza! Já o UDP, User Datagram Protocol, é não orientado à conexão, ele não garante entrega nem ordenação de pacotes, porém é muito mais rápido, sendo utilizado em streaming de vídeo e jogos online. Professor, uma pergunta aqui: por que o DNS usa UDP e não TCP? Boa pergunta, Marcelo! O DNS usa UDP na porta 53 para consultas normais pela rapidez, mas pode usar TCP para transferências de zona. Anotem isso. Resumindo: TCP garante integridade com retransmissão, UDP foca em baixa latência sem confirmação. Ficou claro? Beleza, encerramos por aqui hoje.`,
-    filteredTranscript: `Camada de transporte: dois grandes protocolos, TCP e UDP. O TCP (Transmission Control Protocol) é um protocolo orientado à conexão, realizando o handshake em três vias (SYN, SYN-ACK, ACK). Garante integridade e ordenação por retransmissão de pacotes. O UDP (User Datagram Protocol) não é orientado à conexão, não garante entrega ou ordenação, priorizando baixa latência em streaming e jogos online. Dúvida: O DNS utiliza UDP na porta 53 para consultas rápidas, utilizando TCP para transferências de zona. Resumo: TCP garante confiabilidade; UDP prioriza velocidade.`,
-    summary: {
-      title: 'Aula de Redes — Protocolos TCP e UDP',
-      course: 'Redes de Computadores',
-      concepts: [
-        '<strong>TCP (Transmission Control Protocol):</strong> Protocolo orientado à conexão com confiabilidade ponta a ponta.',
-        '<strong>Three-way Handshake:</strong> Mecanismo de estabelecimento de conexão TCP composto por 3 etapas consecutivas (SYN → SYN-ACK → ACK).',
-        '<strong>UDP (User Datagram Protocol):</strong> Protocolo não orientado à conexão e sem confirmação de entrega, com overhead mínimo e baixa latência.'
-      ],
-      highlights: [
-        '<strong>Ponto de Prova:</strong> Diferenciação estrita de garantias: TCP garante entrega ordenada e retransmissão de pacotes perdidos; UDP não garante entrega.',
-        '<strong>Casos de Uso:</strong> TCP para navegação web (HTTP/HTTPS), e-mail e transferência de arquivos; UDP para streaming em tempo real, chamadas VoIP e jogos online.',
-        '<strong>Porta Padrão:</strong> DNS opera na porta 53 via UDP (consultas rápidas) e TCP (transferências de zona).'
-      ],
-      questions: [
-        '<strong>Pergunta do Aluno:</strong> Por que o protocolo DNS utiliza UDP em vez de TCP?',
-        '<strong>Explicação do Professor:</strong> Para reduzir a latência de resolução de nomes em consultas comuns (evitando o overhead do handshake); o TCP só é ativado em transferências volumosas de zona.'
-      ],
-      executive: 'Nesta aula sobre a Camada de Transporte, foram comparados os modelos de serviço dos protocolos TCP e UDP. O TCP prioriza confiabilidade, controle de fluxo e entrega sequencial mediante o three-way handshake e controle de congestionamento. Em contraste, o UDP elimina o aperto de mãos prévio, permitindo envio imediato de datagramas com latência mínima para aplicações sensíveis a atraso.',
-      uncertainties: []
-    }
-  },
-  calculo: {
-    course: 'Cálculo Diferencial',
-    title: 'Aula de Cálculo — Definição Precisa de Limite',
-    duration: '50 min',
-    rawTranscript: `E aí turma, bom dia. Hoje vamos falar sobre a definição formal de limite com épsilon e delta. O limite de f(x) quando x tende a a é igual a L se, para todo epsilon maior que zero, existe um delta maior que zero tal que se 0 < |x - a| < delta, então |f(x) - L| < epsilon. Isso é crucial para as demonstrações que faremos na prova bimestral. Alguém tem dúvida sobre o módulo? Lembrem-se que a distância entre x e a é sempre positiva pois x não precisa ser igual a a.`,
-    filteredTranscript: `Definição formal de limite com épsilon e delta: O limite de f(x) quando x tende a 'a' é igual a L se, para todo ε > 0, existe um δ > 0 tal que 0 < |x - a| < δ implica |f(x) - L| < ε. O valor de x se aproxima de 'a' sem necessariamente igualar-se a ele. Conceito cobrado nas demonstrações da avaliação bimestral.`,
-    summary: {
-      title: 'Aula de Cálculo — Definição Precisa de Limite',
-      course: 'Cálculo Diferencial',
-      concepts: [
-        '<strong>Definição Formal de Limite (ε-δ):</strong> lim_{x→a} f(x) = L se ∀ε > 0, ∃δ > 0 tal que 0 < |x - a| < δ ⇒ |f(x) - L| < ε.',
-        '<strong>Vizinhança Perfurada:</strong> A condição 0 < |x - a| indica que o comportamento da função na vizinhança de a independe do valor de f(a).'
-      ],
-      highlights: [
-        '<strong>Ponto de Avaliação:</strong> Demonstrações práticas de limites de funções polinomiais e lineares usando a escolha de δ em função de ε.',
-        '<strong>Fórmula-chave:</strong> |f(x) - L| < ε'
-      ],
-      questions: [
-        '<strong>Dúvida:</strong> Por que x não pode ser igual a a na definição de limite?',
-        '<strong>Resposta:</strong> O limite investiga a tendência da função quando x se aproxima arbitrariamente de a, existindo mesmo quando f(a) for indefinida.'
-      ],
-      executive: 'Apresentação rigorosa da definição formal de limite utilizando épsilon e delta de Cauchy-Weierstrass. A aula estabeleceu as bases lógicas para o estudo de continuidade e diferenciabilidade.',
-      uncertainties: []
-    }
-  },
-  direito: {
-    course: 'Direito Constitucional',
-    title: 'Aula de Direito — Princípios Fundamentais da CF/88',
-    duration: '38 min',
-    rawTranscript: `Bom dia estudantes, abrindo a CF/88 no artigo 1º ao 4º... Nós temos os fundamentos da República Federativa do Brasil: soberania, cidadania, dignidade da pessoa humana, valores sociais do trabalho e da livre iniciativa, e pluralismo político (o mnemônico SO-CI-DI-VA-PLU). Atenção: não confundir fundamentos com objetivos fundamentais do art. 3º! Isso cai em todos os concursos e na prova da OAB.`,
-    filteredTranscript: `Fundamentos da República Federativa do Brasil (Art. 1º, CF/88): Soberania, Cidadania, Dignidade da pessoa humana, Valores sociais do trabalho e da livre iniciativa, Pluralismo político (mnemônico SOCIDIVAPLU). Distinção essencial entre fundamentos (Art. 1º) e objetivos fundamentais (Art. 3º).`,
-    summary: {
-      title: 'Aula de Direito — Princípios Fundamentais da CF/88',
-      course: 'Direito Constitucional',
-      concepts: [
-        '<strong>Fundamentos da República (Art. 1º, CF/88):</strong> Soberania, Cidadania, Dignidade da Pessoa Humana, Valores Sociais do Trabalho e da Livre Iniciativa, Pluralismo Político.',
-        '<strong>Mnemônico Clássico:</strong> SO-CI-DI-VA-PLU.'
-      ],
-      highlights: [
-        '<strong>Alerta de Prova / OAB:</strong> Não confundir os fundamentos (Art. 1º) com os objetivos fundamentais (Art. 3º: construir sociedade livre, justa e solidária, etc.).'
-      ],
-      questions: [
-        '<strong>Dúvida:</strong> Pluralismo político é o mesmo que pluripartidarismo?',
-        '<strong>Resposta:</strong> Não. O pluripartidarismo é uma das expressões do pluralismo político, que abrange diversidade ideológica, filosófica e de pensamento.'
-      ],
-      executive: 'Estudo dos princípios fundamentais consagrados na Carta Magna de 1988, delimitando os cinco fundamentos estruturantes do Estado Democrático de Direito brasileiro e prevenindo confusões doutrinárias recorrentes.',
-      uncertainties: []
-    }
-  }
-};
-
-function stripMarkup(value) {
-  return String(value ?? '').replace(/<[^>]*>/g, '');
+// ----------------------------------------------------------------- UI helpers
+function showState(name) {
+  for (const s of states) $("state" + s).classList.toggle("active", s === name);
+  const target = { Idle: els.recordBtn, Recording: els.stopBtn, Processing: null, Result: els.resultTitle }[name];
+  if (target) target.focus({ preventScroll: false });
 }
 
-function renderTextList(element, values, emptyText = 'Nenhum ponto registrado.', strip = false) {
-  if (!element) return;
-  while (element.firstChild) element.removeChild(element.firstChild);
-  const items = Array.isArray(values) ? values : [];
-  if (items.length === 0) {
-    const empty = document.createElement('li');
-    empty.textContent = emptyText;
-    element.appendChild(empty);
-    return;
+function announce(msg) {
+  els.status.textContent = "";
+  setTimeout(() => (els.status.textContent = msg), 50);
+}
+
+function showError(key, vars) {
+  els.errorBox.textContent = t(key, vars);
+  els.errorBox.hidden = false;
+  els.errorBox.dataset.key = key;
+  els.errorBox.dataset.vars = JSON.stringify(vars || {});
+}
+
+function clearError() {
+  els.errorBox.hidden = true;
+  els.errorBox.textContent = "";
+}
+
+let toastTimer = null;
+function toast(msg) {
+  els.toast.textContent = msg;
+  els.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (els.toast.hidden = true), 2200);
+}
+
+const pad = (n) => String(n).padStart(2, "0");
+function fmtTime(sec) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  return h ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+function fmtDate(iso) {
+  try {
+    return new Date(iso).toLocaleString(getLang(), { dateStyle: "medium", timeStyle: "short" });
+  } catch {
+    return iso;
   }
-  items.forEach((value) => {
-    const item = document.createElement('li');
-    item.textContent = strip ? stripMarkup(value) : String(value ?? '');
-    element.appendChild(item);
+}
+
+function refreshTexts() {
+  applyStaticTranslations();
+  $("langBtn").textContent = t("langToggle");
+  $("langBtn").setAttribute("aria-label", t("langToggleLabel"));
+  els.maxHint.textContent = t("maxDuration", { n: app.maxMinutes });
+  els.fileHint.textContent = t("fileHint", { n: MAX_AUDIO_MB });
+  if (!isConfigured()) {
+    els.configBox.textContent = t("notConfigured");
+  } else if (!recorderSupported()) {
+    els.configBox.textContent = t("unsupported");
+    els.configBox.hidden = false;
+  }
+  if (!els.errorBox.hidden && els.errorBox.dataset.key) {
+    els.errorBox.textContent = t(els.errorBox.dataset.key, JSON.parse(els.errorBox.dataset.vars || "{}"));
+  }
+  if (app.current) renderResult(app.current);
+  renderHistory();
+}
+
+// ------------------------------------------------------------ Safe rendering
+// Nunca usamos HTML vindo da IA: tudo vira nós de texto.
+function appendInline(parent, text) {
+  text.split(/(\*\*[^*]+\*\*)/g).forEach((part) => {
+    if (!part) return;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      const b = document.createElement("strong");
+      b.textContent = part.slice(2, -2);
+      parent.appendChild(b);
+    } else {
+      parent.appendChild(document.createTextNode(part));
+    }
   });
 }
 
-function normaliseBackendUrl(value) {
-  const fallback = 'http://127.0.0.1:8080';
+function renderMarkdown(container, md) {
+  container.replaceChildren();
+  let list = null;
+  for (const raw of String(md || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    const bullet = /^[-*•]\s+(.*)$/.exec(line) || /^\d+[.)]\s+(.*)$/.exec(line);
+    if (bullet) {
+      if (!list) {
+        list = document.createElement("ul");
+        container.appendChild(list);
+      }
+      const li = document.createElement("li");
+      appendInline(li, bullet[1]);
+      list.appendChild(li);
+      continue;
+    }
+    list = null;
+    if (!line) continue;
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    const el = document.createElement(heading ? "h4" : "p");
+    appendInline(el, heading ? heading[1] : line);
+    container.appendChild(el);
+  }
+}
+
+function renderResult(item) {
+  els.resultTitle.textContent = item.title || t("untitled");
+  els.resultMeta.textContent = fmtDate(item.createdAt) + (item.durationSec ? ` · ${fmtTime(item.durationSec)}` : "");
+  renderMarkdown(els.resultSummary, item.summary);
+  els.resultKeyPoints.replaceChildren(
+    ...(item.keyPoints || []).map((p) => {
+      const li = document.createElement("li");
+      li.textContent = p;
+      return li;
+    }),
+  );
+  els.resultTranscript.textContent = item.transcript || t("noSpeech");
+}
+
+// -------------------------------------------------------------------- Export
+export function buildTxt(item) {
+  const lines = [
+    item.title || t("untitled"),
+    item.createdAt,
+    "",
+    `== ${t("exSummary")} ==`,
+    item.summary || "",
+    "",
+    `== ${t("exKeyPoints")} ==`,
+    ...(item.keyPoints || []).map((k) => `- ${k}`),
+    "",
+    `== ${t("exTranscript")} ==`,
+    item.transcript || "",
+    "",
+  ];
+  return lines.join("\n");
+}
+
+function safeFileName(title) {
+  const base = (title || "uniscribe").normalize("NFKD").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-");
+  return (base.slice(0, 60) || "uniscribe") + ".txt";
+}
+
+function downloadTxt(item) {
+  const blob = new Blob(["﻿" + buildTxt(item)], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = safeFileName(item.title);
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+async function copyText(text) {
   try {
-    const parsed = new URL(String(value || '').trim());
-    if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
-      return fallback;
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.className = "sr-only";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
     }
-    return parsed.toString().replace(/\/$/, '');
-  } catch (_) {
-    return fallback;
+    ta.remove();
+    return ok;
   }
 }
 
-class UniScribeApp {
-  constructor() {
-    this.currentState = AppState.IDLE;
-    this.backendUrl = normaliseBackendUrl(localStorage.getItem('uniscribe_backend_url'));
-    this.simulationMode = localStorage.getItem('uniscribe_simulation') !== 'false';
-    this.activeTheme = localStorage.getItem('uniscribe_theme') || 'theme-light';
-    
-    // Recording & Audio state
-    this.mediaRecorder = null;
-    this.audioChunks = [];
-    this.audioStream = null;
-    this.audioContext = null;
-    this.analyser = null;
-    this.animationFrameId = null;
-    this.timerInterval = null;
-    this.startTime = null;
-    this.elapsedSeconds = 0;
-    
-    // Processed Result Store
-    this.currentResult = null;
-    
-    this.initElements();
-    this.bindEvents();
-    this.applyTheme(this.activeTheme);
-    this.checkNetworkStatus();
-    this.checkBackendHealth();
-    
-    // Poll backend health every 15s
-    setInterval(() => this.checkBackendHealth(), 15000);
-  }
-
-  initElements() {
-    // State Containers
-    this.stateIdle = document.getElementById('stateIdle');
-    this.stateListening = document.getElementById('stateListening');
-    this.stateProcessing = document.getElementById('stateProcessing');
-    this.stateReady = document.getElementById('stateReady');
-
-    // Controls
-    this.startBtn = document.getElementById('startListeningBtn');
-    this.stopBtn = document.getElementById('stopListeningBtn');
-    this.copyBtn = document.getElementById('copySummaryBtn');
-    this.exportBtn = document.getElementById('exportTxtBtn');
-    this.newLectureBtn = document.getElementById('newLectureBtn');
-    this.themeToggleBtn = document.getElementById('themeToggleBtn');
-    this.sunIcon = document.getElementById('sunIcon');
-    this.moonIcon = document.getElementById('moonIcon');
-    this.settingsBtn = document.getElementById('settingsBtn');
-    this.settingsModal = document.getElementById('settingsModal');
-    this.closeSettingsBtn = document.getElementById('closeSettingsBtn');
-    this.saveSettingsBtn = document.getElementById('saveSettingsBtn');
-    this.backendUrlInput = document.getElementById('backendUrlInput');
-    this.simulationToggle = document.getElementById('simulationToggle');
-    
-    // Badges & Banner
-    this.backendBadge = document.getElementById('backendBadge');
-    this.backendBadgeLabel = document.getElementById('backendBadgeLabel');
-    this.networkBadge = document.getElementById('networkBadge');
-    this.networkBadgeLabel = document.getElementById('networkBadgeLabel');
-    this.offlineBanner = document.getElementById('offlineBanner');
-    this.toastContainer = document.getElementById('toastContainer');
-
-    // Inputs
-    this.lectureTitleInput = document.getElementById('lectureTitleInput');
-    this.courseSelect = document.getElementById('courseSelect');
-    this.languageSelect = document.getElementById('languageSelect');
-
-    // Listening elements
-    this.recordingTimer = document.getElementById('recordingTimer');
-    this.currentTopicTag = document.getElementById('currentTopicTag');
-    this.currentTopicTitle = document.getElementById('currentTopicTitle');
-    this.waveformCanvas = document.getElementById('waveformCanvas');
-    this.liveTranscriptText = document.getElementById('liveTranscriptText');
-
-    // Processing steps
-    this.processingStatusText = document.getElementById('processingStatusText');
-    this.stepAudio = document.getElementById('stepAudio');
-    this.stepWhisper = document.getElementById('stepWhisper');
-    this.stepFilter = document.getElementById('stepFilter');
-    this.stepGemini = document.getElementById('stepGemini');
-    this.whisperStepDesc = document.getElementById('whisperStepDesc');
-
-    // Results elements
-    this.readyCourseTag = document.getElementById('readyCourseTag');
-    this.readyDateTag = document.getElementById('readyDateTag');
-    this.readyDurationTag = document.getElementById('readyDurationTag');
-    this.readyLectureTitle = document.getElementById('readyLectureTitle');
-    this.uncertaintyAlert = document.getElementById('uncertaintyAlert');
-    this.uncertaintyAlertMsg = document.getElementById('uncertaintyAlertMsg');
-    this.summaryConceptsList = document.getElementById('summaryConceptsList');
-    this.summaryHighlightsList = document.getElementById('summaryHighlightsList');
-    this.summaryQuestionsList = document.getElementById('summaryQuestionsList');
-    this.questionsSection = document.getElementById('questionsSection');
-    this.summaryExecutiveText = document.getElementById('summaryExecutiveText');
-    this.filteredTranscriptContent = document.getElementById('filteredTranscriptContent');
-    this.rawTranscriptContent = document.getElementById('rawTranscriptContent');
-    this.filteredWordCount = document.getElementById('filteredWordCount');
-    this.rawWordCount = document.getElementById('rawWordCount');
-    
-    // Tab elements
-    this.tabButtons = document.querySelectorAll('.tab-btn');
-    this.tabContents = document.querySelectorAll('.tab-content');
-    
-    // Sample buttons
-    this.sampleChips = document.querySelectorAll('.sample-chip');
-  }
-
-  bindEvents() {
-    this.startBtn.addEventListener('click', () => this.handleStartListening());
-    this.stopBtn.addEventListener('click', () => this.handleStopListening());
-    this.copyBtn.addEventListener('click', () => this.handleCopySummary());
-    this.exportBtn.addEventListener('click', () => this.handleExportTxt());
-    this.newLectureBtn.addEventListener('click', () => this.transitionTo(AppState.IDLE));
-
-    // Theme toggle
-    this.themeToggleBtn.addEventListener('click', () => this.toggleTheme());
-
-    // Settings
-    this.settingsBtn.addEventListener('click', () => this.openSettings());
-    this.closeSettingsBtn.addEventListener('click', () => this.closeSettings());
-    this.saveSettingsBtn.addEventListener('click', () => this.saveSettings());
-    this.settingsModal.addEventListener('click', (e) => {
-      if (e.target === this.settingsModal) this.closeSettings();
-    });
-
-    // Sample clicks
-    this.sampleChips.forEach(chip => {
-      chip.addEventListener('click', (e) => {
-        const sampleKey = e.currentTarget.getAttribute('data-sample');
-        this.loadSampleAndProcess(sampleKey);
+// ------------------------------------------------------------------- History
+async function renderHistory() {
+  const items = await listItems();
+  els.historyEmpty.hidden = items.length > 0;
+  els.clearHistoryBtn.hidden = items.length === 0;
+  els.historyList.replaceChildren(
+    ...items.map((it) => {
+      const li = document.createElement("li");
+      li.className = "history-item";
+      const info = document.createElement("div");
+      info.className = "history-info";
+      const title = document.createElement("strong");
+      title.textContent = it.title || t("untitled");
+      const meta = document.createElement("span");
+      meta.className = "hint";
+      meta.textContent = fmtDate(it.createdAt);
+      info.append(title, meta);
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "action-btn btn-secondary";
+      open.textContent = t("open");
+      open.addEventListener("click", () => {
+        app.current = it;
+        renderResult(it);
+        showState("Result");
       });
-    });
-
-    // Tabs
-    this.tabButtons.forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const targetTab = e.currentTarget.getAttribute('data-tab');
-        this.switchTab(targetTab);
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "action-btn btn-secondary";
+      del.textContent = t("delete");
+      del.addEventListener("click", async () => {
+        if (!confirm(t("confirmDelete"))) return;
+        await deleteItem(it.id);
+        renderHistory();
       });
+      li.append(info, open, del);
+      return li;
+    }),
+  );
+}
+
+// --------------------------------------------------------- Firebase / Gemini
+function isLocalhost() {
+  return ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+}
+
+function ensureFirebase() {
+  if (app.initPromise) return app.initPromise;
+  app.initPromise = (async () => {
+    const [{ initializeApp }, appCheckMod, aiMod, rcMod] = await Promise.all([
+      import(`${CDN}/firebase-app.js`),
+      import(`${CDN}/firebase-app-check.js`),
+      import(`${CDN}/firebase-ai.js`),
+      import(`${CDN}/firebase-remote-config.js`),
+    ]);
+    if (enableAppCheckDebugOnLocalhost && isLocalhost()) {
+      self.FIREBASE_APPCHECK_DEBUG_TOKEN = true; // imprime o token no console
+    }
+    const fbApp = initializeApp(firebaseConfig);
+    appCheckMod.initializeAppCheck(fbApp, {
+      provider: new appCheckMod.ReCaptchaEnterpriseProvider(recaptchaEnterpriseSiteKey),
+      isTokenAutoRefreshEnabled: true,
     });
 
-    // Network status
-    window.addEventListener('online', () => this.checkNetworkStatus());
-    window.addEventListener('offline', () => this.checkNetworkStatus());
+    // Remote Config: modelo e limite de gravação (falha => padrões).
+    try {
+      const rc = rcMod.getRemoteConfig(fbApp);
+      rc.settings.minimumFetchIntervalMillis = isLocalhost() ? 0 : 3600 * 1000;
+      rc.defaultConfig = { ...remoteConfigDefaults };
+      await rcMod.fetchAndActivate(rc);
+      const m = rcMod.getString(rc, "gemini_model");
+      const mins = Number(rcMod.getValue(rc, "max_recording_minutes").asNumber());
+      if (m) app.modelName = m;
+      if (Number.isFinite(mins) && mins > 0) app.maxMinutes = mins;
+    } catch (e) {
+      console.warn("Remote Config indisponível; usando padrões.", e);
+    }
+    els.maxHint.textContent = t("maxDuration", { n: app.maxMinutes });
 
-    // Safe exit warning during recording
-    window.addEventListener('beforeunload', (e) => {
-      if (this.currentState === AppState.LISTENING) {
-        e.preventDefault();
-        e.returnValue = 'Existe uma aula sendo gravada. Sair agora interromperá a captura!';
-        return e.returnValue;
-      }
+    const { getAI, GoogleAIBackend, getGenerativeModel, Schema } = aiMod;
+    const ai = getAI(fbApp, { backend: new GoogleAIBackend(), useLimitedUseAppCheckTokens: true });
+    const responseSchema = Schema.object({
+      properties: {
+        title: Schema.string(),
+        transcript: Schema.string(),
+        summary: Schema.string(),
+        keyPoints: Schema.array({ items: Schema.string() }),
+      },
     });
+    app.model = getGenerativeModel(
+      ai,
+      {
+        model: app.modelName,
+        generationConfig: { responseMimeType: "application/json", responseSchema },
+      },
+      { timeout: REQUEST_TIMEOUT_MS },
+    );
+    app.ready = true;
+  })().catch((e) => {
+    app.initPromise = null; // permite nova tentativa
+    throw e;
+  });
+  return app.initPromise;
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1] || "");
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+
+function baseMime(type) {
+  return (type || "").split(";")[0].trim().toLowerCase();
+}
+
+function guessMime(file) {
+  const mime = baseMime(file.type);
+  if (mime.startsWith("audio/") || mime === "video/webm" || mime === "video/mp4") {
+    return mime === "video/webm" ? "audio/webm" : mime === "video/mp4" ? "audio/mp4" : mime;
   }
+  const ext = (file.name || "").split(".").pop().toLowerCase();
+  return (
+    { mp3: "audio/mpeg", m4a: "audio/mp4", wav: "audio/wav", webm: "audio/webm", ogg: "audio/ogg", flac: "audio/flac", aac: "audio/aac" }[
+      ext
+    ] || ""
+  );
+}
 
-  transitionTo(newState) {
-    this.currentState = newState;
+function parseResult(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new AppError("errEmpty");
+  }
+  if (!data || typeof data !== "object") throw new AppError("errEmpty");
+  const str = (v) => (typeof v === "string" ? v.trim() : "");
+  const result = {
+    title: str(data.title),
+    transcript: str(data.transcript),
+    summary: str(data.summary),
+    keyPoints: Array.isArray(data.keyPoints) ? data.keyPoints.map(str).filter(Boolean) : [],
+  };
+  if (!result.transcript && !result.summary) throw new AppError("errEmpty");
+  return result;
+}
 
-    // Hide all states
-    [this.stateIdle, this.stateListening, this.stateProcessing, this.stateReady].forEach(el => {
-      el.classList.remove('active');
+class AppError extends Error {
+  constructor(key, vars) {
+    super(key);
+    this.key = key;
+    this.vars = vars;
+  }
+}
+
+function mapError(e) {
+  if (e instanceof AppError) return { key: e.key, vars: e.vars };
+  const msg = `${e?.code || ""} ${e?.message || ""}`;
+  const looksNetwork = /fetch-error|Failed to fetch|NetworkError|network/i.test(msg) && !/app.?check/i.test(msg);
+  if (!navigator.onLine || looksNetwork) {
+    return { key: "errNetwork" };
+  }
+  if (/app.?check|appcheck|recaptcha|attestation|403|permission|unauthenticated|401/i.test(msg)) return { key: "errAppCheck" };
+  if (/quota|429|RESOURCE_EXHAUSTED|rate/i.test(msg)) return { key: "errQuota" };
+  if (/413|too large|exceeds/i.test(msg)) return { key: "errTooLarge", vars: { n: MAX_AUDIO_MB } };
+  return { key: "errGeneric" };
+}
+
+async function processAudio(blob, mimeType, durationSec) {
+  clearError();
+  if (blob.size > MAX_AUDIO_BYTES) {
+    showError("errTooLarge", { n: MAX_AUDIO_MB });
+    showState("Idle");
+    return;
+  }
+  if (!mimeType) {
+    showError("errBadFile");
+    showState("Idle");
+    return;
+  }
+  showState("Processing");
+  announce(t("processing"));
+  try {
+    await ensureFirebase();
+    const data = await blobToBase64(blob);
+    const resp = await app.model.generateContent([PROMPT, { inlineData: { data, mimeType } }]);
+    const parsed = parseResult(resp.response.text());
+    const item = {
+      id: (crypto.randomUUID && crypto.randomUUID()) || String(Date.now()),
+      createdAt: new Date().toISOString(),
+      durationSec: Math.round(durationSec || 0),
+      model: app.modelName,
+      ...parsed,
+    };
+    await saveItem(item);
+    app.current = item;
+    renderResult(item);
+    renderHistory();
+    showState("Result");
+    announce(item.title);
+  } catch (e) {
+    console.error(e);
+    const { key, vars } = mapError(e);
+    showError(key, vars);
+    showState("Idle");
+    announce(t(key, vars));
+  }
+}
+
+// ----------------------------------------------------------------- Recording
+function recorderSupported() {
+  return !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+}
+
+function pickMime() {
+  const candidates = ["audio/webm;codecs=opus", "audio/mp4", "audio/webm", "audio/ogg;codecs=opus"];
+  return candidates.find((c) => MediaRecorder.isTypeSupported?.(c)) || "";
+}
+
+async function startRecording() {
+  clearError();
+  if (!isConfigured() || !recorderSupported()) return;
+  try {
+    app.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
     });
-
-    // Show active state
-    switch (newState) {
-      case AppState.IDLE:
-        this.stateIdle.classList.add('active');
-        this.resetRecorderState();
-        break;
-      case AppState.LISTENING:
-        this.stateListening.classList.add('active');
-        break;
-      case AppState.PROCESSING:
-        this.stateProcessing.classList.add('active');
-        break;
-      case AppState.READY:
-        this.stateReady.classList.add('active');
-        break;
-    }
+  } catch (e) {
+    showError(e?.name === "NotFoundError" || e?.name === "OverconstrainedError" ? "errNoMic" : "errMicDenied");
+    return;
   }
-
-  // --- Theme Management ---
-  applyTheme(theme) {
-    document.body.className = theme;
-    this.activeTheme = theme;
-    localStorage.setItem('uniscribe_theme', theme);
-    if (theme === 'theme-dark') {
-      this.sunIcon.style.display = 'block';
-      this.moonIcon.style.display = 'none';
-    } else {
-      this.sunIcon.style.display = 'none';
-      this.moonIcon.style.display = 'block';
-    }
+  const mime = pickMime();
+  try {
+    app.recorder = new MediaRecorder(app.stream, {
+      ...(mime ? { mimeType: mime } : {}),
+      audioBitsPerSecond: 24000, // fala; mantém ~1h abaixo do limite de requisição
+    });
+  } catch {
+    stopStream();
+    showError("errRecorder");
+    return;
   }
+  app.chunks = [];
+  app.recordedBytes = 0;
+  app.autoStopped = false;
+  app.recorder.ondataavailable = (ev) => {
+    if (!ev.data || !ev.data.size) return;
+    app.chunks.push(ev.data);
+    app.recordedBytes += ev.data.size;
+    if (app.recordedBytes >= MAX_AUDIO_BYTES * 0.97) stopRecording(true);
+  };
+  app.recorder.onerror = () => {
+    cleanupRecording();
+    showError("errRecorder");
+    showState("Idle");
+  };
+  app.recorder.onstop = onRecorderStop;
+  app.recorder.start(1000);
+  app.startedAt = Date.now();
+  els.timer.textContent = "00:00";
+  app.timerId = setInterval(tick, 500);
+  startWaveform();
+  requestWakeLock();
+  showState("Recording");
+  announce(t("recording"));
+}
 
-  toggleTheme() {
-    const nextTheme = this.activeTheme === 'theme-light' ? 'theme-dark' : 'theme-light';
-    this.applyTheme(nextTheme);
+function tick() {
+  const sec = (Date.now() - app.startedAt) / 1000;
+  els.timer.textContent = fmtTime(sec);
+  if (sec >= app.maxMinutes * 60) stopRecording(true);
+}
+
+function stopRecording(auto = false) {
+  if (!app.recorder || app.recorder.state === "inactive") return;
+  app.autoStopped = auto;
+  app.recorder.stop();
+}
+
+async function onRecorderStop() {
+  const durationSec = (Date.now() - app.startedAt) / 1000;
+  const mime = baseMime(app.recorder?.mimeType) || baseMime(app.chunks[0]?.type) || "audio/webm";
+  const blob = new Blob(app.chunks, { type: mime });
+  const auto = app.autoStopped;
+  cleanupRecording();
+  if (auto) toast(t("autoStopped"));
+  if (!blob.size) {
+    showError("errRecorder");
+    showState("Idle");
+    return;
   }
+  await processAudio(blob, mime, durationSec);
+}
 
-  // --- Network & Backend Health Checks ---
-  checkNetworkStatus() {
-    if (navigator.onLine) {
-      this.networkBadge.className = 'status-chip chip-online';
-      this.networkBadgeLabel.textContent = 'Online';
-      this.offlineBanner.style.display = 'none';
-    } else {
-      this.networkBadge.className = 'status-chip chip-warning';
-      this.networkBadgeLabel.textContent = 'Offline';
-      this.offlineBanner.style.display = 'block';
-      this.showToast('Sem conexão de rede. Gravações continuam seguras localmente.', 'warning');
-    }
+function stopStream() {
+  app.stream?.getTracks().forEach((tr) => tr.stop());
+  app.stream = null;
+}
+
+function cleanupRecording() {
+  clearInterval(app.timerId);
+  stopWaveform();
+  stopStream();
+  releaseWakeLock();
+  app.recorder = null;
+  app.chunks = [];
+}
+
+async function requestWakeLock() {
+  try {
+    app.wakeLock = await navigator.wakeLock?.request("screen");
+  } catch {
+    app.wakeLock = null;
   }
-
-  async checkBackendHealth() {
-    try {
-      const response = await fetch(`${this.backendUrl}/health`, {
-        method: 'GET',
-        headers: { 'Accept': 'application/json' },
-        signal: AbortSignal.timeout(3000)
-      });
-      if (response.ok) {
-        const data = await response.json();
-        if (data.status === 'ok') {
-          this.backendBadge.className = 'status-chip chip-online';
-          this.backendBadgeLabel.textContent = 'Backend Ativo';
-          return true;
-        }
-      }
-      throw new Error('Backend não respondeu ok');
-    } catch (_err) {
-      this.backendBadge.className = 'status-chip chip-offline';
-      this.backendBadgeLabel.textContent = 'Backend Offline';
-      return false;
-    }
+}
+function releaseWakeLock() {
+  try {
+    app.wakeLock?.release();
+  } catch {
+    /* ignore */
   }
+  app.wakeLock = null;
+}
 
-  // --- Recording Flow ---
-  async handleStartListening() {
-    const title = this.lectureTitleInput.value.trim() || 'Aula sem Título';
-    const course = this.courseSelect.options[this.courseSelect.selectedIndex].text;
-
-    this.currentTopicTitle.textContent = title;
-    this.currentTopicTag.textContent = course;
-
-    // Check mediaDevices support
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      this.showToast('Gravação de microfone não suportada neste navegador.', 'error');
-      if (this.simulationMode) this.startSimulatedRecording();
-      return;
-    }
-
-    try {
-      this.audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      this.startRealRecording(this.audioStream);
-    } catch (err) {
-      console.warn('Microfone bloqueado ou indisponível:', err);
-      const denied = err && ['NotAllowedError', 'PermissionDeniedError', 'SecurityError'].includes(err.name);
-      if (denied) {
-        this.showToast('Permissão de microfone negada. Autorize o acesso e tente novamente.', 'error');
-        return;
-      }
-      this.showToast('Microfone inacessível. Use um exemplo ou ative o modo demonstração.', 'warning');
-      if (this.simulationMode) this.startSimulatedRecording();
-    }
-  }
-
-  startRealRecording(stream) {
-    this.audioChunks = [];
-    this.transitionTo(AppState.LISTENING);
-
-    // Initialize MediaRecorder
-    try {
-      this.mediaRecorder = new MediaRecorder(stream);
-      this.mediaRecorder.ondataavailable = (e) => {
-        if (e.data.size > 0) this.audioChunks.push(e.data);
-      };
-      this.mediaRecorder.start(1000); // 1-second chunks
-    } catch (err) {
-      console.error('Erro ao iniciar MediaRecorder:', err);
-      stream.getTracks().forEach((track) => track.stop());
-      this.audioStream = null;
-      this.showToast('Não foi possível iniciar a gravação neste navegador.', 'error');
-      if (this.simulationMode) this.startSimulatedRecording();
-      return;
-    }
-
-    // Initialize Web Audio API Analyser for Waveform
-    try {
-      this.audioContext = new (window.AudioContext || window.webkitAudioContext)();
-      const source = this.audioContext.createMediaStreamSource(stream);
-      this.analyser = this.audioContext.createAnalyser();
-      this.analyser.fftSize = 256;
-      source.connect(this.analyser);
-      this.startWaveformVisualizer(this.analyser);
-    } catch (err) {
-      console.warn('Erro ao configurar AudioContext:', err);
-      this.startSyntheticWaveform();
-    }
-
-    this.startTimer();
-    this.startTranscriptSimulationPreview();
-  }
-
-  startSimulatedRecording() {
-    this.transitionTo(AppState.LISTENING);
-    this.startTimer();
-    this.startSyntheticWaveform();
-    this.startTranscriptSimulationPreview();
-  }
-
-  startTimer() {
-    this.startTime = Date.now();
-    this.elapsedSeconds = 0;
-    this.timerInterval = setInterval(() => {
-      this.elapsedSeconds = Math.floor((Date.now() - this.startTime) / 1000);
-      const hours = String(Math.floor(this.elapsedSeconds / 3600)).padStart(2, '0');
-      const minutes = String(Math.floor((this.elapsedSeconds % 3600) / 60)).padStart(2, '0');
-      const seconds = String(this.elapsedSeconds % 60).padStart(2, '0');
-      this.recordingTimer.textContent = `${hours}:${minutes}:${seconds}`;
-    }, 1000);
-  }
-
-  startWaveformVisualizer(analyser) {
-    const canvas = this.waveformCanvas;
-    const ctx = canvas.getContext('2d');
-    const bufferLength = analyser.frequencyBinCount;
-    const dataArray = new Uint8Array(bufferLength);
-
+// ------------------------------------------------------------------ Waveform
+function startWaveform() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    app.audioCtx = new Ctx();
+    const analyser = app.audioCtx.createAnalyser();
+    analyser.fftSize = 512;
+    app.audioCtx.createMediaStreamSource(app.stream).connect(analyser);
+    const buf = new Uint8Array(analyser.fftSize);
+    const ctx = els.canvas.getContext("2d");
+    const color = getComputedStyle(document.documentElement).getPropertyValue("--primary").trim() || "#2563eb";
     const draw = () => {
-      this.animationFrameId = requestAnimationFrame(draw);
-      analyser.getByteFrequencyData(dataArray);
-
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      const barWidth = (canvas.width / bufferLength) * 2.2;
-      let x = 0;
-
-      for (let i = 0; i < bufferLength; i++) {
-        const barHeight = (dataArray[i] / 255) * (canvas.height * 0.85);
-        const gradient = ctx.createLinearGradient(0, canvas.height, 0, 0);
-        gradient.addColorStop(0, '#2563eb');
-        gradient.addColorStop(1, '#60a5fa');
-
-        ctx.fillStyle = gradient;
-        ctx.fillRect(x, canvas.height - barHeight, barWidth - 1, barHeight);
-
-        x += barWidth;
+      app.rafId = requestAnimationFrame(draw);
+      analyser.getByteTimeDomainData(buf);
+      const { width: w, height: h } = els.canvas;
+      ctx.clearRect(0, 0, w, h);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      for (let i = 0; i < buf.length; i++) {
+        const x = (i / (buf.length - 1)) * w;
+        const y = (buf[i] / 255) * h;
+        i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
       }
+      ctx.stroke();
     };
     draw();
+  } catch {
+    /* visualização é opcional */
   }
+}
 
-  startSyntheticWaveform() {
-    const canvas = this.waveformCanvas;
-    const ctx = canvas.getContext('2d');
-    let phase = 0;
+function stopWaveform() {
+  cancelAnimationFrame(app.rafId);
+  app.audioCtx?.close().catch(() => {});
+  app.audioCtx = null;
+}
 
-    const draw = () => {
-      this.animationFrameId = requestAnimationFrame(draw);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      const numBars = 40;
-      const barWidth = canvas.width / numBars;
-
-      for (let i = 0; i < numBars; i++) {
-        const amplitude = Math.sin(phase + i * 0.3) * 0.4 + Math.cos(phase * 0.7 + i * 0.2) * 0.4 + 0.2;
-        const barHeight = Math.max(12, amplitude * (canvas.height * 0.8));
-
-        const gradient = ctx.createLinearGradient(0, canvas.height, 0, 0);
-        gradient.addColorStop(0, '#2563eb');
-        gradient.addColorStop(1, '#818cf8');
-
-        ctx.fillStyle = gradient;
-        ctx.fillRect(i * barWidth + 2, canvas.height - barHeight, barWidth - 4, barHeight);
-      }
-      phase += 0.08;
-    };
-    draw();
+// ------------------------------------------------------------------- Wiring
+function hasAcceptedDisclosure() {
+  try {
+    return localStorage.getItem("uniscribe.disclosure.v1") === "1";
+  } catch {
+    return false;
   }
+}
 
-  startTranscriptSimulationPreview() {
-    const phrases = [
-      'Captando fala do professor...',
-      'Analisando frequências da voz e removendo ruído de fundo...',
-      'Segmentando chunks de áudio para ASR Whisper...',
-      'Buffer local íntegro. Gravação contínua garantida.'
-    ];
-    let idx = 0;
-    this.previewInterval = setInterval(() => {
-      idx = (idx + 1) % phrases.length;
-      if (this.liveTranscriptText) {
-        this.liveTranscriptText.textContent = phrases[idx];
-      }
-    }, 4500);
-  }
-
-  async handleStopListening() {
-    if (this.currentState !== AppState.LISTENING) {
-      this.showToast('Inicie uma gravação antes de parar.', 'warning');
-      return;
+function withDisclosure(action) {
+  if (hasAcceptedDisclosure()) return action();
+  els.disclosure.hidden = false;
+  $("disclosureAcceptBtn").focus();
+  $("disclosureAcceptBtn").onclick = () => {
+    try {
+      localStorage.setItem("uniscribe.disclosure.v1", "1");
+    } catch {
+      /* ignore */
     }
-    // Stop recording and stream
-    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-      this.mediaRecorder.stop();
+    els.disclosure.hidden = true;
+    action();
+  };
+}
+
+function bind() {
+  els.recordBtn.addEventListener("click", () => withDisclosure(startRecording));
+  els.stopBtn.addEventListener("click", () => stopRecording(false));
+  els.fileInput.addEventListener("change", () => {
+    const file = els.fileInput.files?.[0];
+    els.fileInput.value = "";
+    if (!file) return;
+    withDisclosure(() => {
+      clearError();
+      const mime = guessMime(file);
+      if (!mime) return showError("errBadFile");
+      if (file.size > MAX_AUDIO_BYTES) return showError("errTooLarge", { n: MAX_AUDIO_MB });
+      processAudio(file, mime, 0);
+    });
+  });
+  $("copyBtn").addEventListener("click", async () => {
+    if (!app.current) return;
+    if (await copyText(buildTxt(app.current))) {
+      toast(t("copied"));
+      announce(t("copied"));
     }
-    if (this.audioStream) {
-      this.audioStream.getTracks().forEach(track => track.stop());
-    }
-    if (this.audioContext && this.audioContext.state !== 'closed') {
-      try { await this.audioContext.close(); } catch (_) {}
-    }
-    if (this.animationFrameId) cancelAnimationFrame(this.animationFrameId);
-    if (this.timerInterval) clearInterval(this.timerInterval);
-    if (this.previewInterval) clearInterval(this.previewInterval);
-
-    const recordedSeconds = this.elapsedSeconds || 5;
-    const durationLabel = `${Math.max(1, Math.round(recordedSeconds / 60))} min`;
-
-    this.transitionTo(AppState.PROCESSING);
-    await this.processRecordedAudio(durationLabel);
-  }
-
-  async processRecordedAudio(durationLabel) {
-    const lectureTitle = this.currentTopicTitle.textContent || 'Aula Gravada';
-    const course = this.currentTopicTag.textContent || 'Geral';
-    const language = this.languageSelect.value;
-    const lectureId = `lecture-${Date.now()}`;
-
-    // Update processing steps UI visually
-    this.updateProcessingStep('audio', 'Concluído', true);
-    this.updateProcessingStep('whisper', 'Em execução...', false, true);
-
-    let audioBlob = null;
-    if (this.audioChunks && this.audioChunks.length > 0) {
-      audioBlob = new Blob(this.audioChunks, { type: 'audio/webm' });
-    }
-
-    let backendSuccess = false;
-    let backendResult = null;
-    let backendFailure = null;
-
-    // Check if backend is available. A real recording is never silently
-    // replaced by a fixture when simulation mode is disabled.
-    const isBackendAlive = await this.checkBackendHealth();
-    if (!this.simulationMode && (!isBackendAlive || !audioBlob)) {
-      this.transitionTo(AppState.IDLE);
-      this.showToast(
-        isBackendAlive
-          ? 'Nenhum áudio foi capturado. Tente novamente.'
-          : 'O backend está indisponível e o modo demonstração está desativado.',
-        'error'
-      );
-      return;
-    }
-    if (isBackendAlive && audioBlob && !this.simulationMode) {
+  });
+  $("exportBtn").addEventListener("click", () => app.current && downloadTxt(app.current));
+  $("newBtn").addEventListener("click", () => {
+    app.current = null;
+    clearError();
+    showState("Idle");
+  });
+  els.clearHistoryBtn.addEventListener("click", async () => {
+    if (!confirm(t("confirmClear"))) return;
+    await clearItems();
+    renderHistory();
+  });
+  $("langBtn").addEventListener("click", () => {
+    setLang(getLang() === "en" ? "pt-BR" : "en");
+    refreshTexts();
+  });
+  window.addEventListener("offline", () => showError("offline"));
+  window.addEventListener("online", clearError);
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && app.recorder) stopRecording(false);
+  });
+  window.addEventListener("pagehide", () => {
+    if (app.recorder) {
+      app.recorder.onstop = null;
       try {
-        this.updateProcessingStep('whisper', 'Enviando áudio ao servidor...', false, true);
-        const base64Audio = await this.blobToBase64(audioBlob);
-
-        const response = await fetch(`${this.backendUrl}/v1/process-audio`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            lecture_id: lectureId,
-            course_id: course,
-            title: lectureTitle,
-            language_tag: language,
-            audio_base64: base64Audio
-          })
-        });
-
-        if (response.ok) {
-          backendResult = await response.json();
-          backendSuccess = true;
-        } else {
-          backendFailure = `HTTP ${response.status}`;
-          console.warn('Backend retornou erro:', response.status);
-        }
-      } catch (err) {
-        backendFailure = 'falha de rede';
-        console.warn('Falha na requisição ao backend:', err);
+        app.recorder.stop();
+      } catch {
+        /* ignore */
       }
+      cleanupRecording();
     }
+  });
+}
 
-    if (!this.simulationMode && !backendSuccess) {
-      this.transitionTo(AppState.IDLE);
-      this.showToast(`Não foi possível processar a gravação (${backendFailure || 'erro desconhecido'}).`, 'error');
-      return;
-    }
-
-    // Transition through stages with polite delays so user sees transparency
-    await this.sleep(700);
-    this.updateProcessingStep('whisper', 'Concluído', true);
-    this.updateProcessingStep('filter', 'Eliminando hesitações e conversas paralelas...', false, true);
-
-    await this.sleep(800);
-    this.updateProcessingStep('filter', 'Concluído', true);
-    this.updateProcessingStep('gemini', 'Gerando tópicos e alertas para prova...', false, true);
-
-    await this.sleep(900);
-    this.updateProcessingStep('gemini', 'Concluído', true);
-
-    if (backendSuccess && backendResult) {
-      this.renderBackendResult(backendResult, durationLabel);
-      this.transitionTo(AppState.READY);
-      this.showToast('Resumo processado pelo backend.', 'success');
-    } else {
-      // Use intelligent simulation matching the chosen course only when the
-      // user explicitly enabled the offline/demo mode.
-      this.renderFallbackResult(course, lectureTitle, durationLabel);
-      this.transitionTo(AppState.READY);
-      this.showToast('Resumo de demonstração gerado localmente.', 'success');
-    }
+function init() {
+  bind();
+  refreshTexts();
+  const configured = isConfigured();
+  els.configBox.hidden = configured && recorderSupported();
+  if (!configured) {
+    els.recordBtn.disabled = true;
+    $("fileInput").disabled = true;
+    document.querySelector(".file-label").classList.add("disabled");
+  } else {
+    if (!recorderSupported()) els.recordBtn.disabled = true;
+    // Aquece Firebase/Remote Config em segundo plano (limite e modelo).
+    ensureFirebase().catch((e) => console.warn("Firebase init:", e));
   }
-
-  updateProcessingStep(stepKey, desc, completed, active = false) {
-    const el = document.getElementById(`step${stepKey.charAt(0).toUpperCase() + stepKey.slice(1)}`);
-    if (!el) return;
-
-    el.className = 'step-item';
-    if (completed) {
-      el.classList.add('step-completed');
-      el.querySelector('.step-icon').textContent = '✓';
-    } else if (active) {
-      el.classList.add('step-active');
-      el.querySelector('.step-icon').textContent = '⟳';
-    } else {
-      el.querySelector('.step-icon').textContent = '○';
-    }
-
-    const descEl = el.querySelector('.step-desc');
-    if (descEl && desc) descEl.textContent = desc;
-  }
-
-  // --- Results Rendering ---
-  renderBackendResult(data, duration) {
-    const lecture = data.lecture || {};
-    const transcript = data.transcript || {};
-    const summary = typeof data.summary === 'string'
-      ? { final_summary: data.summary, bullets: [] }
-      : (data.summary || {});
-
-    this.readyLectureTitle.textContent = lecture.title || 'Resumo da Aula';
-    this.readyCourseTag.textContent = lecture.course_id || 'Geral';
-    this.readyDurationTag.textContent = duration;
-    this.readyDateTag.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-    // Summary concepts & bullets. Text nodes are used deliberately: transcript
-    // and model output are untrusted content, not trusted HTML.
-    const bullets = Array.isArray(summary.bullets) ? summary.bullets : [];
-    const concepts = Array.isArray(summary.key_concepts) && summary.key_concepts.length
-      ? summary.key_concepts
-      : bullets;
-    const highlights = [
-      ...(Array.isArray(summary.formulas) ? summary.formulas : []),
-      ...(Array.isArray(summary.important_points) ? summary.important_points : []),
-    ];
-    const questions = Array.isArray(summary.detected_questions) ? summary.detected_questions : [];
-    renderTextList(this.summaryConceptsList, concepts);
-    renderTextList(this.summaryHighlightsList, highlights, 'Nenhum destaque informado.');
-    if (questions.length > 0) {
-      this.questionsSection.style.display = 'block';
-      renderTextList(this.summaryQuestionsList, questions);
-    } else {
-      this.questionsSection.style.display = 'none';
-    }
-    this.summaryExecutiveText.textContent = summary.final_summary || bullets.join(' ') || 'Resumo processado.';
-
-    // Transcripts
-    this.filteredTranscriptContent.textContent = transcript.filtered_text || transcript.raw_text || '';
-    this.rawTranscriptContent.textContent = transcript.raw_text || '';
-
-    this.filteredWordCount.textContent = `${String(transcript.filtered_text || '').split(/\s+/).filter(Boolean).length} palavras`;
-    this.rawWordCount.textContent = `${String(transcript.raw_text || '').split(/\s+/).filter(Boolean).length} palavras`;
-
-    // Uncertainties
-    if (Array.isArray(summary.uncertainties) && summary.uncertainties.length > 0) {
-      this.uncertaintyAlert.style.display = 'flex';
-      this.uncertaintyAlertMsg.textContent = summary.uncertainties.join('; ');
-    } else {
-      this.uncertaintyAlert.style.display = 'none';
-    }
-
-    this.currentResult = {
-      title: lecture.title,
-      course: lecture.course_id,
-      date: new Date().toLocaleDateString('pt-BR'),
-      duration,
-      concepts: concepts.map((item) => String(item ?? '')),
-      highlights: highlights.map((item) => String(item ?? '')),
-      questions: questions.map((item) => String(item ?? '')),
-      executive: String(summary.final_summary || bullets.join(' ') || ''),
-      summaryText: bullets.join('\n• '),
-      filteredText: transcript.filtered_text,
-      rawText: transcript.raw_text
-    };
-  }
-
-  renderFallbackResult(courseName, lectureTitle, duration) {
-    // Select closest fixture
-    let sample = SAMPLES.redes;
-    const lowerCourse = courseName.toLowerCase();
-    if (lowerCourse.includes('cálculo') || lowerCourse.includes('calculo')) {
-      sample = SAMPLES.calculo;
-    } else if (lowerCourse.includes('direito')) {
-      sample = SAMPLES.direito;
-    }
-
-    this.readyLectureTitle.textContent = lectureTitle || sample.title;
-    this.readyCourseTag.textContent = courseName || sample.course;
-    this.readyDurationTag.textContent = duration || sample.duration;
-    this.readyDateTag.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-    // Render lists as text nodes; fixtures contain simple emphasis markup but
-    // should never be injected as executable HTML.
-    renderTextList(this.summaryConceptsList, sample.summary.concepts, 'Nenhum ponto registrado.', true);
-    renderTextList(this.summaryHighlightsList, sample.summary.highlights, 'Nenhum destaque informado.', true);
-    if (sample.summary.questions && sample.summary.questions.length > 0) {
-      this.questionsSection.style.display = 'block';
-      renderTextList(this.summaryQuestionsList, sample.summary.questions, 'Nenhuma dúvida registrada.', true);
-    } else {
-      this.questionsSection.style.display = 'none';
-    }
-
-    this.summaryExecutiveText.textContent = stripMarkup(sample.summary.executive);
-
-    // Transcripts
-    this.filteredTranscriptContent.textContent = sample.filteredTranscript;
-    this.rawTranscriptContent.textContent = sample.rawTranscript;
-
-    this.filteredWordCount.textContent = `${sample.filteredTranscript.split(/\s+/).length} palavras relevantes`;
-    this.rawWordCount.textContent = `${sample.rawTranscript.split(/\s+/).length} palavras gravadas`;
-
-    this.uncertaintyAlert.style.display = 'none';
-
-    this.currentResult = {
-      title: lectureTitle || sample.title,
-      course: courseName || sample.course,
-      date: new Date().toLocaleDateString('pt-BR'),
-      duration: duration || sample.duration,
-      concepts: sample.summary.concepts.map(stripMarkup),
-      highlights: sample.summary.highlights.map(stripMarkup),
-      questions: (sample.summary.questions || []).map(stripMarkup),
-      executive: stripMarkup(sample.summary.executive),
-      filteredText: sample.filteredTranscript,
-      rawText: sample.rawTranscript
-    };
-  }
-
-  async loadSampleAndProcess(sampleKey) {
-    const sample = SAMPLES[sampleKey] || SAMPLES.redes;
-    this.lectureTitleInput.value = sample.title;
-    this.currentTopicTitle.textContent = sample.title;
-    this.currentTopicTag.textContent = sample.course;
-    
-    this.transitionTo(AppState.PROCESSING);
-    this.updateProcessingStep('audio', 'Concluído', true);
-    this.updateProcessingStep('whisper', 'Em execução...', false, true);
-    
-    await this.sleep(400);
-    this.updateProcessingStep('whisper', 'Concluído', true);
-    this.updateProcessingStep('filter', 'Eliminando cacoetes...', false, true);
-
-    await this.sleep(400);
-    this.updateProcessingStep('filter', 'Concluído', true);
-    this.updateProcessingStep('gemini', 'Estruturando tópicos...', false, true);
-
-    await this.sleep(500);
-    this.updateProcessingStep('gemini', 'Concluído', true);
-
-    this.renderFallbackResult(sample.course, sample.title, sample.duration);
-    this.transitionTo(AppState.READY);
-    this.showToast(`Exemplo carregado: ${sample.course}`, 'success');
-  }
-
-  // --- Copy & Export ---
-  async handleCopySummary() {
-    if (!this.currentResult) return;
-
-    const formattedText = this.buildExportText(this.currentResult);
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(formattedText);
-      } else {
-        const textArea = document.createElement('textarea');
-        textArea.value = formattedText;
-        document.body.appendChild(textArea);
-        textArea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textArea);
-      }
-      this.showToast('Resumo copiado para a área de transferência!', 'success');
-    } catch (err) {
-      console.error('Erro ao copiar:', err);
-      this.showToast('Não foi possível copiar automaticamente.', 'error');
-    }
-  }
-
-  handleExportTxt() {
-    if (!this.currentResult) return;
-
-    const formattedText = this.buildExportText(this.currentResult);
-    const blob = new Blob([formattedText], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    
-    const safeTitle = (this.currentResult.title || 'resumo_aula')
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '_')
-      .slice(0, 30);
-    
-    const filename = `lecture_summary_${safeTitle}_${Date.now()}.txt`;
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = filename;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    URL.revokeObjectURL(url);
-
-    this.showToast(`Arquivo baixado: ${filename}`, 'success');
-  }
-
-  buildExportText(result) {
-    let out = `=====================================================\n`;
-    out += `UNISCRIBE — RESUMO DA AULA\n`;
-    out += `=====================================================\n\n`;
-    out += `Título: ${result.title}\n`;
-    out += `Disciplina: ${result.course}\n`;
-    out += `Data: ${result.date}\n`;
-    out += `Duração Estimada: ${result.duration}\n\n`;
-    out += `-----------------------------------------------------\n`;
-    out += `1. CONCEITOS PRINCIPAIS & DEFINIÇÕES\n`;
-    out += `-----------------------------------------------------\n`;
-    if (result.concepts) {
-      result.concepts.forEach(c => out += `• ${c}\n`);
-    } else if (result.summaryText) {
-      out += `• ${result.summaryText}\n`;
-    }
-    out += `\n`;
-
-    if (result.highlights && result.highlights.length > 0) {
-      out += `-----------------------------------------------------\n`;
-      out += `2. DESTAQUES DE PROVA & FÓRMULAS\n`;
-      out += `-----------------------------------------------------\n`;
-      result.highlights.forEach(h => out += `▶ ${h}\n`);
-      out += `\n`;
-    }
-
-    if (result.questions && result.questions.length > 0) {
-      out += `-----------------------------------------------------\n`;
-      out += `3. PERGUNTAS & DÚVIDAS ESCLARECIDAS\n`;
-      out += `-----------------------------------------------------\n`;
-      result.questions.forEach(q => out += `💬 ${q}\n`);
-      out += `\n`;
-    }
-
-    if (result.executive) {
-      out += `-----------------------------------------------------\n`;
-      out += `4. SÍNTESE EXECUTIVA\n`;
-      out += `-----------------------------------------------------\n`;
-      out += `${result.executive}\n\n`;
-    }
-
-    out += `-----------------------------------------------------\n`;
-    out += `5. TRANSCRIÇÃO FILTRADA (CONTEÚDO RELEVANTE)\n`;
-    out += `-----------------------------------------------------\n`;
-    out += `${result.filteredText || 'Não disponível.'}\n\n`;
-
-    out += `=====================================================\n`;
-    out += `Gerado automaticamente pelo UniScribe MVP\n`;
-    out += `Processamento: ASR + Filtro Conservador + Resumo (Gemini ou fallback local)\n`;
-    out += `=====================================================\n`;
-    return out;
-  }
-
-  // --- UI Helpers ---
-  switchTab(tabId) {
-    this.tabButtons.forEach(btn => {
-      btn.classList.toggle('active', btn.getAttribute('data-tab') === tabId);
-    });
-    this.tabContents.forEach(content => {
-      content.classList.toggle('active', content.id === tabId);
-    });
-  }
-
-  resetRecorderState() {
-    this.audioChunks = [];
-    this.elapsedSeconds = 0;
-    this.recordingTimer.textContent = '00:00:00';
-    if (this.waveformCanvas) {
-      const ctx = this.waveformCanvas.getContext('2d');
-      ctx.clearRect(0, 0, this.waveformCanvas.width, this.waveformCanvas.height);
-    }
-  }
-
-  showToast(message, type = 'info') {
-    const toast = document.createElement('div');
-    toast.className = `toast toast-${type}`;
-    toast.textContent = message;
-    this.toastContainer.appendChild(toast);
-
-    setTimeout(() => {
-      toast.style.animation = 'toast-out 0.25s ease forwards';
-      setTimeout(() => toast.remove(), 250);
-    }, 3200);
-  }
-
-  openSettings() {
-    this.backendUrlInput.value = this.backendUrl;
-    this.simulationToggle.checked = this.simulationMode;
-    this.settingsModal.style.display = 'flex';
-  }
-
-  closeSettings() {
-    this.settingsModal.style.display = 'none';
-  }
-
-  saveSettings() {
-    const requestedUrl = this.backendUrlInput.value.trim();
-    this.backendUrl = normaliseBackendUrl(requestedUrl);
-    this.backendUrlInput.value = this.backendUrl;
-    this.simulationMode = this.simulationToggle.checked;
-    localStorage.setItem('uniscribe_backend_url', this.backendUrl);
-    localStorage.setItem('uniscribe_simulation', String(this.simulationMode));
-    this.closeSettings();
-    this.checkBackendHealth();
-    this.showToast('Configurações salvas!', 'success');
-  }
-
-  blobToBase64(blob) {
-    return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const base64data = reader.result.split(',')[1];
-        resolve(base64data);
-      };
-      reader.onerror = reject;
-      reader.readAsDataURL(blob);
-    });
-  }
-
-  sleep(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
+  if ("serviceWorker" in navigator && location.protocol === "https:") {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
   }
 }
 
-// Instantiate on DOM load
-document.addEventListener('DOMContentLoaded', () => {
-  window.uniscribeApp = new UniScribeApp();
-});
+init();

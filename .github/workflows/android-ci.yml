@@ -2,7 +2,24 @@ name: Android app
 
 on:
   push:
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew*'
+      - '.github/workflows/android-ci.yml'
   pull_request:
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew*'
+      - '.github/workflows/android-ci.yml'
+
+permissions:
+  contents: read
 
 jobs:
   verify:
@@ -12,7 +29,17 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
       - uses: android-actions/setup-android@v3
+      - name: Install SDK platform and build tools
+        run: sdkmanager "platforms;android-37.1" "build-tools;36.0.0"
+      - uses: gradle/actions/setup-gradle@v4
       - name: Run Android checks
-        run: ./gradlew test lint assembleDebug
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-reports
+          path: |
+            app/build/reports/
+            app/build/test-results/

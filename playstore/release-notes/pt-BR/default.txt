@@ -1,0 +1,9 @@
+Primeira versão do UniScribe.
+
+- Gravação de aulas, reuniões e notas de voz pelo microfone.
+- Transcrição em texto e resumo estruturado com pontos-chave, gerados por IA.
+- Copiar o texto ou exportar a transcrição em arquivo .txt.
+- Histórico salvo no dispositivo, com opção de exclusão.
+- Gratuito, sem anúncios e sem compras no app.
+
+Requer conexão com a internet para processar as gravações.

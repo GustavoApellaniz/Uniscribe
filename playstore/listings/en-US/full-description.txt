@@ -1,0 +1,30 @@
+UniScribe turns lectures, meetings and voice notes into organized text. Record, tap Stop, and get a full transcript and a structured summary, ready to study or review.
+
+WHAT IT DOES
+- Record lectures, talks, meetings and spoken ideas without typing.
+- Get the transcript in paragraphs, with a short title created automatically.
+- Read a summary with the main topics, definitions and examples mentioned.
+- Review 3 to 8 key points before an exam or your next meeting.
+- Copy the text or export everything to a .txt file.
+
+HOW IT WORKS
+1. Tap Record and allow microphone access.
+2. Let your phone record the lecture or meeting. Each recording has a maximum length, currently 60 minutes.
+3. Tap Stop. The audio is sent for processing and the result appears shortly.
+4. Review, copy or export the transcript and the summary.
+
+FREE, NO ADS
+UniScribe is free, shows no ads, does not require an account, and has no in-app purchases.
+
+YOUR PRIVACY
+- Audio is sent to Google (Gemini, through Firebase) only to create the transcript and summary.
+- UniScribe is free, so Google may use the audio and text sent to it to improve its products, including through human review. Do not record sensitive information or other people's personal data without permission.
+- The app does not keep its own server to store your recordings.
+- Your history is saved only on your device, and you can delete it from within the app.
+- We do not sell your data and do not use your audio for advertising.
+- Read the full privacy policy on the app's website.
+
+GOOD TO KNOW
+- The app needs an internet connection to transcribe and summarize. Without internet, no transcript or summary is generated.
+- Transcripts and summaries are produced by artificial intelligence and may contain errors, especially with background noise, accents, several speakers or technical terms. Check the text against the original recording before relying on it.
+- Only record people who have agreed to it, and follow your institution's rules and the law.

@@ -43,3 +43,6 @@ app/src/main/assets/models/*
 build/
 */build/
 local.properties
+
+# Release signing (see docs/android.md)
+keystore.properties

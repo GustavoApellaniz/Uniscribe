@@ -1,0 +1,30 @@
+O UniScribe transforma aulas, reuniões e notas de voz em texto organizado. Grave, toque em Parar e receba uma transcrição completa e um resumo estruturado, prontos para estudar ou revisar.
+
+PARA QUE SERVE
+- Gravar aulas, palestras, reuniões e ideias faladas sem precisar digitar.
+- Receber a transcrição em parágrafos, com um título curto gerado automaticamente.
+- Ler um resumo com os tópicos principais, definições e exemplos citados.
+- Revisar de 3 a 8 pontos-chave antes da prova ou da próxima reunião.
+- Copiar o texto ou exportar tudo em um arquivo .txt.
+
+COMO FUNCIONA
+1. Toque em Gravar e autorize o uso do microfone.
+2. Deixe o celular gravar a aula ou a reunião. Cada gravação tem duração máxima, hoje de 60 minutos.
+3. Toque em Parar. O áudio é enviado para processamento e o resultado aparece em instantes.
+4. Revise, copie ou exporte a transcrição e o resumo.
+
+GRÁTIS E SEM ANÚNCIOS
+O UniScribe é gratuito, não exibe anúncios, não exige criação de conta e não tem compras dentro do app.
+
+SUA PRIVACIDADE
+- O áudio é enviado ao Google (Gemini, por meio do Firebase) somente para gerar a transcrição e o resumo.
+- O UniScribe é gratuito, então o Google pode usar o áudio e o texto enviados para melhorar seus produtos, inclusive com revisão humana. Não grave informações sensíveis nem dados pessoais de terceiros sem autorização.
+- O app não mantém servidor próprio para guardar suas gravações.
+- O histórico fica salvo somente no seu dispositivo, e você pode apagá-lo pelo próprio app.
+- Não vendemos seus dados e não usamos seus áudios para publicidade.
+- Leia a política de privacidade completa no site do app.
+
+IMPORTANTE SABER
+- O app precisa de conexão com a internet para transcrever e resumir. Sem internet, a transcrição e o resumo não são gerados.
+- A transcrição e o resumo são produzidos por inteligência artificial e podem conter erros, especialmente com ruído de fundo, sotaques, várias pessoas falando ou termos técnicos. Confira o texto com a gravação original antes de usá-lo.
+- Grave somente com a autorização das pessoas envolvidas e respeitando as regras da sua instituição e da lei.

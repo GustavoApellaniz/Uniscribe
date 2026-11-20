@@ -2,15 +2,44 @@ name: Frontend checks
 
 on:
   push:
+    paths: ['frontend/**', 'firebase.json', '.firebaserc', 'tests/test_frontend_contract.py', '.github/workflows/frontend-ci.yml']
   pull_request:
+    paths: ['frontend/**', 'firebase.json', '.firebaserc', 'tests/test_frontend_contract.py', '.github/workflows/frontend-ci.yml']
+  workflow_dispatch:
 
 jobs:
-  javascript:
+  contract:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-python@v5
         with:
-          node-version: '22'
-      - name: Check frontend JavaScript
-        run: node --check frontend/app.js
+          python-version: '3.12'
+      - run: pip install pytest
+      - name: Frontend contract tests (files, JSON, no secrets)
+        run: python -m pytest tests/test_frontend_contract.py -q
+      - name: Syntax check ES modules (Node is preinstalled on the runner)
+        run: |
+          for f in frontend/*.js; do cp "$f" "/tmp/check-$(basename "$f" .js).mjs"; node --check "/tmp/check-$(basename "$f" .js).mjs"; done
+
+  deploy:
+    needs: contract
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+    env:
+      FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+    steps:
+      # Deploy só roda se o secret FIREBASE_SERVICE_ACCOUNT existir.
+      - uses: actions/checkout@v4
+        if: env.FIREBASE_SA != ''
+      - uses: FirebaseExtended/action-hosting-deploy@v0
+        if: env.FIREBASE_SA != ''
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          channelId: live
+          projectId: ${{ vars.FIREBASE_PROJECT_ID }}

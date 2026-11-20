@@ -1,0 +1,9 @@
+First release of UniScribe.
+
+- Record lectures, meetings and voice notes with the microphone.
+- AI-generated transcript and structured summary with key points.
+- Copy the text or export the transcript to a .txt file.
+- History saved on your device, with the option to delete it.
+- Free, no ads and no in-app purchases.
+
+An internet connection is required to process recordings.

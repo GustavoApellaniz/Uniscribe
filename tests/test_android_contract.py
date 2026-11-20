@@ -1,18 +1,28 @@
+import re
 from pathlib import Path
 
 
 ROOT = Path(__file__).parents[1]
+APP = ROOT / "app"
 
 
-def test_android_multipart_prefix_has_audio_delimiter() -> None:
-    source = (ROOT / "app/src/main/java/com/uniscribe/app/network/HttpTranscriptionService.kt").read_text()
-    audio_section = source.split('append(multipartField(boundary, "language_tag", "pt-BR"))', 1)[1]
-    assert 'append("--").append(boundary).append("\\r\\n")' in audio_section
-    assert 'name=\\"audio\\"' in audio_section
+def test_android_targets_current_play_sdk() -> None:
+    build = (APP / "build.gradle.kts").read_text(encoding="utf-8")
+    catalog = (ROOT / "gradle/libs.versions.toml").read_text(encoding="utf-8")
+    match = re.search(r"targetSdk\D*(\d+)", build + catalog)
+    assert match and int(match.group(1)) >= 36
 
 
-def test_android_build_uses_one_kotlin_plugin_path() -> None:
-    root = (ROOT / "build.gradle.kts").read_text()
-    settings = (ROOT / "settings.gradle.kts").read_text()
-    assert 'version "8.7.3"' in root
-    assert "resolutionStrategy" not in settings
+def test_no_api_key_in_android_sources() -> None:
+    for path in (APP / "src").rglob("*"):
+        if path.is_file() and path.suffix in {".kt", ".xml", ".kts", ".json"}:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            assert "GEMINI_API_KEY" not in text, path
+            assert not re.search(r"AIza[0-9A-Za-z_-]{30,}", text), path
+
+
+def test_disclosure_mentions_google_data_use() -> None:
+    pt = (APP / "src/main/res/values-pt-rBR/strings.xml").read_text(encoding="utf-8")
+    en = (APP / "src/main/res/values/strings.xml").read_text(encoding="utf-8")
+    assert "melhorar seus produtos" in pt
+    assert "improve its products" in en
